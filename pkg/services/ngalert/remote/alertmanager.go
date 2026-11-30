@@ -114,6 +114,13 @@ type AlertmanagerConfig struct {
 	MaxLabelStringSize int
 }
 
+// NewRuntimeConfig returns the runtime settings sent to the remote Alertmanager.
+func NewRuntimeConfig(features featuremgmt.FeatureToggles) remoteClient.RuntimeConfig {
+	return remoteClient.RuntimeConfig{
+		DispatchTimer: notifier.GetDispatchTimer(features).String(),
+	}
+}
+
 func (cfg *AlertmanagerConfig) Validate() error {
 	if cfg.OrgID == 0 {
 		return fmt.Errorf("orgID for remote Alertmanager not set")
@@ -348,30 +355,20 @@ func (am *Alertmanager) buildConfiguration(ctx context.Context, c alertingNotify
 	}
 	amConfig.Receivers = decryptedReceivers
 
-	var smtp remoteClient.SmtpConfig
-	if am.smtp != nil {
-		smtp, err = am.smtp(ctx)
-		if err != nil {
-			return remoteClient.UserGrafanaConfig{}, fmt.Errorf("unable to read SMTP settings: %w", err)
-		}
+	fields := payloadFields{
+		externalURL:   am.externalURL,
+		promoteConfig: am.promoteConfig,
+		smtp:          am.smtp,
+		runtimeConfig: am.runtimeConfig,
 	}
-	smtp.Disabled = smtp.Disabled && smtpDisabledFlagEnabled(ctx)
-	if smtp.Disabled {
+	payload, err := fields.build(ctx, amConfig, c)
+	if err != nil {
+		return remoteClient.UserGrafanaConfig{}, err
+	}
+	if payload.SmtpConfig.Disabled {
 		am.log.Info("SMTP is disabled")
 	}
-
-	payload := remoteClient.UserGrafanaConfig{
-		GrafanaAlertmanagerConfig: remoteClient.GrafanaAlertmanagerConfig{
-			AlertmanagerConfig: amConfig,
-			Templates:          notifier.TemplateDefinitionsToPostableAPITemplates(c.Templates),
-		},
-		CreatedAt:     time.Now().Unix(),
-		Promoted:      am.promoteConfig,
-		ExternalURL:   am.externalURL,
-		SmtpConfig:    smtp,
-		RuntimeConfig: am.runtimeConfig,
-		Default:       am.isDefaultConfiguration(c),
-	}
+	payload.Default = am.isDefaultConfiguration(c)
 
 	cfgHash, err := calculateUserGrafanaConfigHash(payload)
 	if err != nil {
